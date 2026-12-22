@@ -23,6 +23,24 @@ from ._resolve import is_powershell
 from ._truncate import _validate_output_limit  # pyright: ignore[reportPrivateUsage] - shared limit validation
 from ._types import ShellResult
 
+# Keeps a failing native program's exit code only when it is the final
+# statement, otherwise the -Command default (1). The user's statements are the
+# script's top-level statements that end before the trailer's own line.
+# shortcut: a dynamic command name (`& $exe`) or a compound final statement
+# (`if`, `foreach`) still reports 1; resolve those too if anyone needs it.
+_POWERSHELL_EXIT_TRAILER = (
+    "$__af_ok = $?; $__af_rc = 1; "
+    "if (-not $__af_ok -and $LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) { try { "
+    "$__af_ast = $MyInvocation.MyCommand.ScriptBlock.Ast; "
+    "$__af_stmt = @($__af_ast.EndBlock.Statements | "
+    "Where-Object { $_.Extent.EndLineNumber -lt $__af_ast.Extent.EndLineNumber })[-1]; "
+    "$__af_cmd = @($__af_stmt.PipelineElements)[-1]; "
+    "if ($__af_cmd -is [System.Management.Automation.Language.CommandAst] -and $__af_cmd.GetCommandName() -and "
+    "(Get-Command -Name $__af_cmd.GetCommandName() -ErrorAction Ignore | Select-Object -First 1).CommandType "
+    "-eq 'Application') { $__af_rc = $LASTEXITCODE } } catch {} }; "
+    "if ($__af_ok) { exit 0 }; exit $__af_rc"
+)
+
 
 def _popen_kwargs_for_group() -> dict[str, object]:
     """Platform-specific process-group isolation so we can kill children too."""
@@ -59,8 +77,15 @@ async def run_stateless(
     _validate_output_limit(max_stderr_bytes, name="max_stderr_bytes")
     # For PowerShell we prepend a UTF-8 encoding preamble so powershell.exe
     # on Windows (cp1252 by default) doesn't mojibake non-ASCII output.
+    # With -Command, PowerShell turns a native program's exit code other than
+    # 0 or 1 into 1. The trailer exits with $LASTEXITCODE itself when the
+    # final statement failed and the parser shows it runs a native program.
+    # The trailer goes on its own line so a trailing `# comment` can't hide it.
     if is_powershell(argv):
-        command = "$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); " + command
+        command = (
+            "$OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+            f"{command}\n{_POWERSHELL_EXIT_TRAILER}"
+        )
     full_argv = [*argv, command]
     started = time.monotonic()
     proc = await asyncio.create_subprocess_exec(

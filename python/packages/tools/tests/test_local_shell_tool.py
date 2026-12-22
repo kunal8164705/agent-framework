@@ -409,6 +409,45 @@ async def test_stateless_exit_code_propagates() -> None:
     assert result.exit_code == 7
 
 
+@pytest.mark.skipif(_POWERSHELL is None, reason="PowerShell not available")
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("& '{python}' -c 'import sys; sys.exit(3)'", 3),
+        ("& '{python}' -c 'import sys; sys.exit(5)' # trailing comment", 5),
+        ("& '{python}' -c 'import sys; sys.exit(4)'; Write-Output after", 0),
+        ("& '{python}' -c 'import sys; sys.exit(0)'; Get-Item '{missing}'", 1),
+        ("& '{python}' -c 'import sys; sys.exit(5)'; Write-Error 'test'", 1),
+        ("Write-Error 'test'; & '{python}' -c 'import sys; sys.exit(5)'", 5),
+        ("& '{python}' -c 'import sys; sys.exit(6)'\n& '{python}' -c 'import sys; sys.exit(2)'", 2),
+        ("Write-Output ok", 0),
+        ("throw 'boom'", 1),
+    ],
+    ids=[
+        "native_failure",
+        "trailing_comment",
+        "success_after_failure",
+        "cmdlet_failure",
+        "cmdlet_failure_after_native_failure",
+        "native_failure_after_cmdlet_failure",
+        "multi_line",
+        "success",
+        "throw",
+    ],
+)
+async def test_stateless_powershell_preserves_native_exit_code(tmp_path: Path, command: str, expected: int) -> None:
+    """PowerShell's ``-Command`` maps native exit codes other than 0 and 1 to 1; the tool must not."""
+    assert _POWERSHELL is not None
+    tool = LocalShellTool(
+        mode="stateless",
+        shell=[_POWERSHELL, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command"],
+        approval_mode="never_require",
+        acknowledge_unsafe=True,
+    )
+    result = await tool.run(command.format(python=sys.executable, missing=tmp_path / "missing"))
+    assert result.exit_code == expected, result.stderr
+
+
 async def test_stateless_timeout_kills_long_command() -> None:
     tool = LocalShellTool(mode="stateless", approval_mode="never_require", acknowledge_unsafe=True, timeout=0.5)
     cmd = "Start-Sleep -Seconds 5" if sys.platform == "win32" else "sleep 5"
