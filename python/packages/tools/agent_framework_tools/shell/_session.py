@@ -518,25 +518,36 @@ class ShellSession:
                 # meant to preserve, and a value that differs afterwards can
                 # only have been written by this command.
                 " $__af_last = $LASTEXITCODE;"
+                " $__af_done = $false;"
                 " try {"
                 f"   $__af_cmd = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encoded}'));"
+                "   $__af_ok = $true;"
                 # Format the output inside the try. Left to the host, pwsh
                 # formats a script block's output only after the block has
                 # returned, so the sentinel written in finally would overtake
                 # anything rendered as a table or list (Get-Location,
                 # Select-Object, custom objects) and that output would be lost.
-                "   Invoke-Expression $__af_cmd | Out-Default;"
                 # $? has to be read on the very next statement: anything else
-                # in between overwrites it.
-                "   $__af_ok = $?;"
+                # in between overwrites it. The one-pass loop absorbs a bare
+                # break or continue, as leaving the script block did before.
+                "   do { Invoke-Expression $__af_cmd | Out-Default; $__af_ok = $? } while ($false);"
                 "   if ($LASTEXITCODE -ne $__af_last) { $__af_rc = $LASTEXITCODE }"
-                "   elseif (-not $__af_ok) { $__af_rc = 1 }"
+                "   elseif (-not $__af_ok) { $__af_rc = 1 };"
+                "   $__af_done = $true"
                 " } catch {"
                 "   [Console]::Error.WriteLine($_.ToString());"
-                "   $__af_rc = 1"
+                "   $__af_rc = 1;"
+                "   $__af_done = $true"
                 " } finally {"
-                f"   [Console]::WriteLine('{sentinel}_' + $__af_rc);"
-                "   [Console]::Out.Flush()"
+                # `exit` in the command ends the shell but still runs this
+                # block, before the code above sets $__af_rc. Writing the
+                # marker then reported exit code 0. Skip it and make sure the
+                # shell ends, so run() raises on this call, as POSIX shells do,
+                # and the next call starts a new shell.
+                "   if ($__af_done) {"
+                f"     [Console]::WriteLine('{sentinel}_' + $__af_rc);"
+                "     [Console]::Out.Flush()"
+                "   } else { exit }"
                 " }"
                 " }\n"
             )

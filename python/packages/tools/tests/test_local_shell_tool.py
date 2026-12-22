@@ -801,6 +801,48 @@ async def test_persistent_powershell_returns_formatted_object_output(tmp_path: o
         assert os.path.basename(str(tmp_path)) in selected.stdout
 
 
+@pytest.mark.skipif(_POWERSHELL is None, reason="PowerShell is not installed")
+@pytest.mark.parametrize("command", ["exit 7", "exit", "Write-Output before; exit 7"])
+async def test_persistent_powershell_exit_raises_and_next_call_restarts(command: str) -> None:
+    """``exit`` ends the PowerShell session, so the call must raise rather than report 0.
+
+    The next call must get a new shell no matter how soon it follows.
+    """
+    assert _POWERSHELL is not None
+    async with LocalShellTool(
+        mode="persistent",
+        shell=[_POWERSHELL, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"],
+        approval_mode="never_require",
+        acknowledge_unsafe=True,
+    ) as tool:
+        before = await tool.run("Write-Output $PID")
+        with pytest.raises(RuntimeError, match="closed stdout before emitting sentinel"):
+            await tool.run(command)
+        after = await tool.run("Write-Output $PID")
+        assert after.exit_code == 0
+        assert after.stdout.strip() != before.stdout.strip()
+
+
+@pytest.mark.skipif(_POWERSHELL is None, reason="PowerShell is not installed")
+@pytest.mark.parametrize("command", ["break", "continue", "Write-Output kept; break"])
+async def test_persistent_powershell_break_keeps_session(command: str) -> None:
+    """A bare ``break`` or ``continue`` must not end the session or the command."""
+    assert _POWERSHELL is not None
+    async with LocalShellTool(
+        mode="persistent",
+        shell=[_POWERSHELL, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "-"],
+        approval_mode="never_require",
+        acknowledge_unsafe=True,
+    ) as tool:
+        before = await tool.run("Write-Output $PID")
+        result = await tool.run(command)
+        assert result.exit_code == 0
+        if "kept" in command:
+            assert "kept" in result.stdout
+        after = await tool.run("Write-Output $PID")
+        assert after.stdout.strip() == before.stdout.strip()
+
+
 async def test_concurrent_first_calls_do_not_spawn_two_sessions() -> None:
     """Regression: startup must be serialised so two concurrent first callers
     don't each spawn their own subprocess."""
